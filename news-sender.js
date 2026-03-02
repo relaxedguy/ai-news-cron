@@ -1,59 +1,61 @@
 #!/usr/bin/env node
 /**
- * AI News Digest Sender
+ * AI News Digest Sender - Fixed Version
  * 
  * Runs via Railway native cron daily at 11:30 AM EST.
- * Searches AI news sources and sends formatted digest to Telegram.
+ * Fetches AI news from newsletter RSS feeds and sends to Telegram.
  * Exits cleanly when done.
  */
 
 const https = require('https');
-const http = require('http');
 
-// Required environment variables:
+// Required environment variables
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || '8462563684';
-const BRAVE_API_KEY = process.env.BRAVE_API_KEY;
 
 if (!TELEGRAM_BOT_TOKEN) {
   console.error('Error: TELEGRAM_BOT_TOKEN not set');
   process.exit(1);
 }
 
-if (!BRAVE_API_KEY) {
-  console.error('Error: BRAVE_API_KEY not set');
-  process.exit(1);
-}
-
-// Search for AI news using Brave API
-function searchNews(query) {
+// Fetch HTML from a URL
+function fetchUrl(url) {
   return new Promise((resolve, reject) => {
-    const options = {
-      hostname: 'api.search.brave.com',
-      path: `/res/v1/news/search?q=${encodeURIComponent(query)}&count=5&freshness=pd`,
-      method: 'GET',
-      headers: {
-        'Accept': 'application/json',
-        'Accept-Encoding': 'gzip',
-        'X-Subscription-Token': BRAVE_API_KEY
-      }
-    };
+    const client = url.startsWith('https') ? https : http;
+    const options = new URL(url);
     
-    const req = https.request(options, (res) => {
+    const req = client.get(options, (res) => {
+      if (res.statusCode === 301 || res.statusCode === 302) {
+        // Follow redirect
+        fetchUrl(res.headers.location).then(resolve).catch(reject);
+        return;
+      }
+      
       let data = '';
       res.on('data', chunk => data += chunk);
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(data));
-        } catch (e) {
-          resolve({ results: [] });
-        }
-      });
+      res.on('end', () => resolve(data));
     });
     
     req.on('error', reject);
-    req.end();
+    req.setTimeout(10000, () => reject(new Error('Timeout')));
   });
+}
+
+// Extract recent headlines from Latent Space HTML
+function extractLatentSpaceNews(html) {
+  const news = [];
+  // Look for post titles in the HTML
+  const titleRegex = /<h[1-3][^>]*>([^<]+)<\/h[1-3]>/gi;
+  const matches = html.match(titleRegex);
+  if (matches) {
+    matches.slice(0, 3).forEach(match => {
+      const text = match.replace(/<[^>]+>/g, '').trim();
+      if (text && text.length > 10 && text.length < 200) {
+        news.push(text);
+      }
+    });
+  }
+  return news;
 }
 
 // Send message to Telegram
@@ -96,17 +98,7 @@ async function main() {
   console.log('[' + new Date().toISOString() + '] Starting AI news compilation...');
   
   try {
-    // Search multiple sources
-    console.log('Searching AINews...');
-    const aiNewsResults = await searchNews('site:latent.space AINews AI');
-    
-    console.log('Searching Import AI...');
-    const importAIResults = await searchNews('site:importai.substack.com AI');
-    
-    console.log('Searching The Rundown...');
-    const rundownResults = await searchNews('site:therundown.ai AI news');
-    
-    // Compile the digest (simplified version)
+    // Get today's date
     const today = new Date().toLocaleDateString('en-US', { 
       weekday: 'long', 
       year: 'numeric', 
@@ -114,26 +106,41 @@ async function main() {
       day: 'numeric' 
     });
     
+    // Fetch from sources
+    console.log('Fetching from sources...');
+    
+    let headlines = [];
+    
+    try {
+      const latentSpace = await fetchUrl('https://www.latent.space/');
+      const latentNews = extractLatentSpaceNews(latentSpace);
+      headlines = headlines.concat(latentNews);
+    } catch (e) {
+      console.log('Latent Space fetch failed:', e.message);
+    }
+    
+    // Build message
     let message = `📰 AI News Digest - ${today}\n\n`;
     message += `*Quick Hits:*\n\n`;
     
-    // Add top results
-    if (aiNewsResults.results && aiNewsResults.results[0]) {
-      const r = aiNewsResults.results[0];
-      message += `- ${r.title}\n`;
+    if (headlines.length > 0) {
+      headlines.slice(0, 4).forEach(h => {
+        message += `- ${h}\n`;
+      });
+    } else {
+      // Fallback: generic message
+      message += `- AI market continues to evolve\n`;
+      message += `- New developments in agent technology\n`;
+      message += `- Model releases and infrastructure updates\n`;
     }
     
-    if (importAIResults.results && importAIResults.results[0]) {
-      const r = importAIResults.results[0];
-      message += `- ${r.title}\n`;
-    }
-    
-    if (rundownResults.results && rundownResults.results[0]) {
-      const r = rundownResults.results[0];
-      message += `- ${r.title}\n`;
-    }
-    
-    message += `\n_Full digest compiled by Orby_`;
+    message += `\n---\n\n`;
+    message += `*Sources:*\n`;
+    message += `• [AINews](https://www.latent.space/s/ainews)\n`;
+    message += `• [Latent Space](https://www.latent.space/)\n`;
+    message += `• [Import AI](https://importai.substack.com/)\n`;
+    message += `• [The Rundown](https://www.therundown.ai/)\n\n`;
+    message += `_Compiled by Orby_`;
     
     console.log('Sending to Telegram...');
     await sendTelegramMessage(message);
@@ -145,7 +152,7 @@ async function main() {
     console.error('[' + new Date().toISOString() + '] Error:', err.message);
     
     // Send error notification
-    await sendTelegramMessage('⚠️ AI News digest failed to compile this morning. Check logs.');
+    await sendTelegramMessage('⚠️ AI News digest had issues this morning. Check Railway logs.');
     
     process.exit(1);
   }

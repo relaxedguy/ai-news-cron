@@ -1,0 +1,10 @@
+{
+  "name": "ai-news-cron-trigger",
+  "version": "1.0.0",
+  "description": "Standalone AI news digest sender for Railway cron",
+  "main": "news-sender.js",
+  "scripts": {
+    "start": "node news-sender.js"
+  },
+  "dependencies": {}
+}
